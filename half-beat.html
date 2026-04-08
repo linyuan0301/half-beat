@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>half-beat</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♩</text></svg>">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: #1a1a1a;
+    color: #f0ead6;
+    font-family: 'Courier New', Courier, monospace;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    transition: background 2s ease;
+    overflow: hidden;
+  }
+
+  body.slow-mode { background: #0d1220; }
+
+  #toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    opacity: 0;
+    transition: opacity 0.3s;
+    flex-shrink: 0;
+  }
+
+  body:hover #toolbar { opacity: 1; }
+
+  .dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: #444;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.2s;
+  }
+  .dot:hover { background: #888; }
+
+  #rhythm-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    color: #555;
+    margin-left: 4px;
+  }
+
+  #rhythm-wrap input[type=range] {
+    -webkit-appearance: none;
+    width: 60px; height: 2px;
+    background: #333;
+    outline: none;
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  #rhythm-wrap input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #666;
+    cursor: pointer;
+  }
+
+  #editor-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+  }
+
+  #display {
+    position: absolute; inset: 0;
+    padding: 48px 56px;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 18px;
+    line-height: 1.7;
+    color: #f0ead6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    pointer-events: none;
+    overflow-y: auto;
+  }
+
+  #display::-webkit-scrollbar { width: 0; }
+
+  .cursor {
+    display: inline-block;
+    width: 2px; height: 1.1em;
+    background: #f0ead6;
+    vertical-align: text-bottom;
+    animation: blink 1.1s step-end infinite;
+    margin-left: 1px;
+  }
+
+  .cursor.jitter {
+    animation: cursor-jitter 0.15s ease infinite;
+  }
+
+  @keyframes blink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0; }
+  }
+
+  @keyframes cursor-jitter {
+    0%   { transform: translateX(0); }
+    25%  { transform: translateX(-1px); }
+    75%  { transform: translateX(1px); }
+    100% { transform: translateX(0); }
+  }
+
+  #input {
+    position: absolute; inset: 0;
+    opacity: 0;
+    resize: none;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 18px;
+    padding: 48px 56px;
+    line-height: 1.7;
+    color: transparent;
+    caret-color: transparent;
+    font-family: 'Courier New', Courier, monospace;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  #wordcount {
+    position: fixed;
+    bottom: 12px; right: 18px;
+    font-size: 10px;
+    color: #333;
+    font-family: 'Courier New', Courier, monospace;
+    transition: color 0.3s;
+    pointer-events: none;
+  }
+
+  body:hover #wordcount { color: #555; }
+
+  #toast {
+    position: fixed;
+    bottom: 32px; left: 50%;
+    transform: translateX(-50%) translateY(8px);
+    background: #2a2a2a;
+    color: #888;
+    font-size: 11px;
+    padding: 4px 12px;
+    border-radius: 4px;
+    opacity: 0;
+    transition: opacity 0.3s, transform 0.3s;
+    font-family: 'Courier New', Courier, monospace;
+    pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <div class="dot" id="btn-clear" title="clear"></div>
+  <div class="dot" id="btn-export" title="copy"></div>
+  <div id="rhythm-wrap">
+    <span>slow</span>
+    <input type="range" id="rhythm" min="1" max="5" value="3" step="1">
+    <span>fast</span>
+  </div>
+</div>
+
+<div id="editor-wrap">
+  <div id="display"><span class="cursor" id="cursor"></span></div>
+  <textarea id="input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+</div>
+
+<div id="wordcount">0</div>
+<div id="toast"></div>
+
+<script>
+  const display = document.getElementById('display');
+  const cursor = document.getElementById('cursor');
+  const input = document.getElementById('input');
+  const wordcount = document.getElementById('wordcount');
+  const toast = document.getElementById('toast');
+  const rhythmSlider = document.getElementById('rhythm');
+
+  let text = '';
+  let queue = [];
+  let processing = false;
+  let clearPending = false;
+  let clearTimer = null;
+  const slowBuffer = [];
+  const SLOW_PHRASE = 'slow down';
+
+  const rhythmMap = [2, 1.4, 1, 0.7, 0.5];
+
+  function randNormal() {
+    let u = 0, v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  function getDelay() {
+    const mult = rhythmMap[parseInt(rhythmSlider.value) - 1];
+    const base = 80 * mult;
+    const jitter = Math.abs(randNormal()) * 60 * mult;
+    const thinking = Math.random() < 0.05 ? (500 + Math.random() * 700) * mult : 0;
+    return Math.max(20, base + jitter) + thinking;
+  }
+
+  function renderDisplay() {
+    const escaped = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    display.innerHTML = escaped + '<span class="cursor' + (queue.length > 3 ? ' jitter' : '') + '" id="cursor"></span>';
+    const words = text.trim() === '' ? 0 : text.trim().split(/\s+/).length;
+    wordcount.textContent = words;
+  }
+
+  function processQueue() {
+    if (queue.length === 0) { processing = false; return; }
+    processing = true;
+    const op = queue.shift();
+    if (op.type === 'insert') {
+      text += op.char;
+    } else if (op.type === 'delete') {
+      text = text.slice(0, -1);
+    }
+    renderDisplay();
+    checkSlowDown(op);
+    setTimeout(processQueue, getDelay());
+  }
+
+  function checkSlowDown(op) {
+    if (op.type === 'insert') {
+      slowBuffer.push(op.char.toLowerCase());
+      if (slowBuffer.length > 20) slowBuffer.shift();
+      if (slowBuffer.join('').includes(SLOW_PHRASE)) {
+        slowBuffer.length = 0;
+        triggerSlowMode();
+      }
+    }
+  }
+
+  let slowTimeout = null;
+  function triggerSlowMode() {
+    document.body.classList.add('slow-mode');
+    clearTimeout(slowTimeout);
+    slowTimeout = setTimeout(() => document.body.classList.remove('slow-mode'), 10000);
+  }
+
+  input.addEventListener('keydown', (e) => {
+    e.preventDefault();
+    if (e.key === 'Backspace') {
+      if (text.length > 0 || queue.length > 0) {
+        queue.push({ type: 'delete' });
+      }
+    } else if (e.key.length === 1) {
+      queue.push({ type: 'insert', char: e.key });
+    } else if (e.key === 'Enter') {
+      queue.push({ type: 'insert', char: '\n' });
+    }
+    renderDisplay();
+    if (!processing) processQueue();
+  });
+
+  document.getElementById('btn-export').addEventListener('click', () => {
+    navigator.clipboard.writeText(text).then(() => showToast('copied'));
+  });
+
+  document.getElementById('btn-clear').addEventListener('click', () => {
+    if (clearPending) {
+      clearPending = false;
+      clearTimeout(clearTimer);
+      text = '';
+      queue = [];
+      renderDisplay();
+      showToast('cleared');
+    } else {
+      clearPending = true;
+      showToast('click again to clear');
+      clearTimer = setTimeout(() => { clearPending = false; }, 2000);
+    }
+  });
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+  }
+
+  input.focus();
+  document.getElementById('editor-wrap').addEventListener('click', () => input.focus());
+  renderDisplay();
+</script>
+</body>
+</html>
